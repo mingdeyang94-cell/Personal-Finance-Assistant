@@ -1,0 +1,53 @@
+{
+  "meta": {
+    "name": "测试组合",
+    "benchmark": "000300"
+  },
+  "stocks": [
+    {
+      "code": "600547",
+      "name": "山东黄金",
+      "shares": 1000,
+      "cost": 28.5
+    },
+    {
+      "code": "000725",
+      "name": "京东方A",
+      "shares": 1000,
+      "cost": 4.5
+    },
+    {
+      "code": "600026",
+      "name": "中远海能",
+      "shares": 1000,
+      "cost": 19.0
+    },
+    {
+      "code": "600938",
+      "name": "中国海油",
+      "shares": 1000,
+      "cost": 32.0
+    },
+    {
+      "code": "000516",
+      "name": "国际医学",
+      "shares": 1000,
+      "cost": 4.8
+    }
+  ],
+  "funds": [
+    {
+      "code": "515100",
+      "name": "红利低波100ETF景顺",
+      "shares": 10000,
+      "cost": 1.5
+    },
+    {
+      "code": "560290",
+      "name": "有色ETF景顺",
+      "shares": 10000,
+      "cost": 0.7
+    }
+  ],
+  "wealth_products": []
+}
