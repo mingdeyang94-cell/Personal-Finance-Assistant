@@ -92,6 +92,14 @@ svg text { font-family:ui-monospace,Consolas,monospace; }
 footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border-top:1px solid #1a2540; padding-top:16px; }
 /* ---------- 操作按钮 ---------- */
 .actions { display:flex; gap:10px; flex-wrap:wrap; }
+.ai-body { font-size:14px; line-height:1.9; color:#c6cedd; }
+.ai-h { font-weight:600; color:#f1f5f9; margin:10px 0 2px; }
+.ai-p { margin:2px 0; }
+.ai-li { padding-left:14px; position:relative; margin:2px 0; }
+.ai-li::before { content:"•"; position:absolute; left:2px; color:#22d3ee; }
+.ai-form label { display:block; font-size:13px; color:#8b94a7; margin:12px 0 6px; }
+.ai-form input, .ai-form select { width:100%; background:#0d1a30; border:1px solid #22304d; color:#f1f5f9; border-radius:8px; padding:10px 12px; font-size:14px; }
+.ai-note { font-size:12px; color:#5a6376; margin-top:10px; line-height:1.7; }
 .btn { font-family:inherit; font-size:13.5px; font-weight:600; color:#dbe3f0; background:#131f38;
   border:1px solid #3b5386; border-radius:8px; padding:9px 16px; cursor:pointer; transition:all .15s ease;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.06), 0 0 12px -6px rgba(34,211,238,.35); }
@@ -185,6 +193,7 @@ footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border
     <div><h1 id="t"></h1>
       <div class="live-line"><i id="live-dot"></i><button class="live-btn" id="live-btn" type="button">行情连接中…</button></div></div>
     <div class="actions">
+      <button class="btn" id="btn-ai" type="button">AI 分析</button>
       <button class="btn" id="btn-report" type="button">报告下载</button>
     </div>
   </header>
@@ -206,6 +215,12 @@ footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border
     <tbody id="rows"></tbody>
   </table></div>
 
+  <div class="section-title section-title-row">
+    <span>AI 分析 <span class="muted small">DeepSeek 大模型</span></span>
+    <button class="btn btn-sm" id="btn-ai-settings" type="button">API 设置</button>
+  </div>
+  <div class="card"><div class="ai-body" id="ai-body"><span class="muted">点击右上角「AI 分析」，用 DeepSeek 大模型解读当前持仓（需先在 API 设置中填写 Key，Key 仅保存在本机浏览器）。</span></div></div>
+
   <div class="adv-note" id="adv-note" hidden>当前持仓已经过修改，以下建议基于原始组合（2026-11-04 快照）生成，仅供参考。</div>
   <div class="section-title">投资建议 <span class="muted small">操作信号：加仓=绿 · 持有=蓝 · 观望=灰 · 减持=橙 · 卖出=红</span></div>
   <div class="advice-overview" id="adv-overview"></div>
@@ -226,7 +241,7 @@ footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border
 
   <footer>
     <p>本页面为离线单文件看板（0 外部依赖），图表为内联 SVG 渲染；内嵌数据为 2026-11-04 收盘快照（离线时兜底），联网后自动切换为实时行情与最新K线。</p>
-    <p>红涨绿跌 · 黄色虚线为持仓成本价 · 灰线为 MA20 · 实时行情来自腾讯财经（联网时自动刷新） · 指标口径：年化波动率 = 日收益率标准差 × √252，夏普无风险利率取 2%。</p>
+    <p>红涨绿跌 · 黄色虚线为持仓成本价 · 灰线为 MA20 · 实时行情来自腾讯财经，场外基金净值来自东方财富（联网时自动刷新） · AI 分析由 DeepSeek 大模型生成（自配 Key，仅存本机） · 指标口径：年化波动率 = 日收益率标准差 × √252，夏普无风险利率取 2%。 <span style="color:#333d52">v12</span></p>
   </footer>
 </div>
 
@@ -260,6 +275,30 @@ footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border
       <span style="flex:1"></span>
       <button class="btn" id="cfg-cancel" type="button">取消</button>
       <button class="btn btn-primary" id="cfg-apply" type="button">应用配置</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="ai-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ai-title">
+    <div class="modal-h"><h3 id="ai-title">DeepSeek API 设置</h3>
+      <button class="icon-btn" id="ai-close" type="button" aria-label="关闭">✕</button></div>
+    <div class="ai-form">
+      <label for="ai-key">API Key</label>
+      <input type="password" id="ai-key" placeholder="sk-..." autocomplete="off">
+      <label for="ai-model">模型</label>
+      <select id="ai-model">
+        <option value="deepseek-chat">deepseek-chat（快，日常分析）</option>
+        <option value="deepseek-reasoner">deepseek-reasoner（慢，深度推理）</option>
+      </select>
+      <div class="ai-note">Key 仅保存在本机浏览器 localStorage，请求直连 DeepSeek 官方接口（api.deepseek.com），不经过任何第三方。分析结果按当日持仓缓存，持仓变化后可点「重新分析」。</div>
+      <div class="muted small" id="ai-status" style="margin-top:8px;color:#fbbf24"></div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" id="ai-clear" type="button">清除 Key</button>
+      <span style="flex:1"></span>
+      <button class="btn" id="ai-cancel" type="button">取消</button>
+      <button class="btn btn-primary" id="ai-save" type="button">保存并分析</button>
     </div>
   </div>
 </div>
@@ -768,10 +807,14 @@ document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) refresh
 refreshLive();
 refreshKlines();   // 历史行情异步拉取，完成后自动重绘
 
-/* PWA：可添加到主屏幕、离线可用 */
-if("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
-  navigator.serviceWorker.register("sw.js").catch(()=>{});
-}
+/* PWA：可添加到主屏幕、离线可用。
+   注意：沙盒 iframe（无 allow-same-origin，如各类 HTML 预览器）里读取 navigator.serviceWorker
+   会同步抛 SecurityError，必须 try/catch，否则中断本脚本块后续所有事件绑定 */
+try{
+  if("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
+    navigator.serviceWorker.register("sw.js").catch(()=>{});
+  }
+}catch(e){}
 
 /* ================= 标的详情弹窗（点击表格名称） ================= */
 const detailModal = $("#detail-modal");
@@ -932,7 +975,7 @@ $("#btn-cfg").addEventListener("click", openModal);
 $("#cfg-close").addEventListener("click", closeModal);
 $("#cfg-cancel").addEventListener("click", closeModal);
 modal.addEventListener("click", e=>{ if(e.target===modal) closeModal(); });
-document.addEventListener("keydown", e=>{ if(e.key==="Escape"){ if(!detailModal.hidden) closeDetail(); else if(!modal.hidden) closeModal(); } });
+document.addEventListener("keydown", e=>{ if(e.key==="Escape"){ if(!detailModal.hidden) closeDetail(); else if(!modal.hidden) closeModal(); else if(!aiModal.hidden) aiModal.hidden = true; } });
 $("#cfg-reset").addEventListener("click", ()=>{
   cfg = DEFAULT_CFG.map(x=>({...x})); saveCfg(); renderAll(); closeModal(); refreshLive(); refreshKlines();
 });
@@ -989,8 +1032,11 @@ function finalizeOcrHit(h){
   if(!h.code) return;
   const px = h.px || refPrice(h.code, null);
   h.px = px;
-  // 先剔除 OCR 粘连的多小数点数字（如 "1.4354.90"），避免碎片被当成有效金额
-  const z = String(h.zone||"").replace(/[-+]?\d[\d,]*(\.\d[\d,]*){2,}/g," ");
+  // 千分位逗号误识别为句点的先修复（如 "1.848.74" → 1848.74，三位分组才可修复）；
+  // 其余 OCR 粘连的多小数点碎片（如 "1.4354.90"）剔除，避免被当成有效金额
+  const z = String(h.zone||"")
+    .replace(/([-+]?)(\d{1,3})((?:\.\d{3})+)\.(\d{2})(?![\d.])/g, (m,s,a,b,c)=> s + a + b.replace(/\./g,"") + "." + c)
+    .replace(/[-+]?\d[\d,]*(\.\d[\d,]*){2,}/g," ");
   const nums = zoneNums(z);
   const amount = nums.length ? Math.max(...nums) : null;  // 最大数视为持有金额
   const gainM = z.match(/[-+]\d[\d,]*\.?\d*万?/g);
@@ -1266,6 +1312,134 @@ $("#ocr-file").addEventListener("change", async e=>{
   }
 });
 
+/* ================= DeepSeek AI 分析（浏览器直连官方接口，Key 仅存本机 localStorage） ================= */
+const AI_CFG_LS = "pf_ai_cfg_v1", AI_CACHE_LS = "pf_ai_cache_v1";
+const aiModal = $("#ai-modal");
+const loadAiCfg = () => { try{ return JSON.parse(localStorage.getItem(AI_CFG_LS)||"{}")||{}; }catch(e){ return {}; } };
+const saveAiCfg = c => { try{ localStorage.setItem(AI_CFG_LS, JSON.stringify(c)); }catch(e){} };
+const loadAiCache = () => { try{ return JSON.parse(localStorage.getItem(AI_CACHE_LS)||"null"); }catch(e){ return null; } };
+const saveAiCache = c => { try{ localStorage.setItem(AI_CACHE_LS, JSON.stringify(c)); }catch(e){} };
+let aiBusy = false, aiText = null;
+/* markdown 轻量渲染：**加粗**、# 标题、- 列表 */
+function mdLite(src){
+  const escT = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  return String(src).split(/\n{2,}/).map(block => block.split("\n").map(l=>{
+    const t = escT(l).replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>");
+    if(/^\s*#{1,4}\s+/.test(l)) return `<div class="ai-h">${t.replace(/^\s*#{1,4}\s+/,"")}</div>`;
+    if(/^\s*[-*•]\s+/.test(l)) return `<div class="ai-li">${t.replace(/^\s*[-*•]\s+/,"")}</div>`;
+    return t.trim() ? `<div class="ai-p">${t}</div>` : "";
+  }).join("")).join("");
+}
+/* 组合数据 → 紧凑提示词（指标本地计算，AI 只做解读） */
+function buildAiPayload(){
+  const assets = resolveAssets();
+  const mv = assets.reduce((s,a)=>s+a.market_value,0), cb = assets.reduce((s,a)=>s+a.shares*a.cost,0);
+  const line = a => {
+    const m = a.m;
+    return `${a.name}(${a.code},${a.type})：仓位${((a.weight||0)*100).toFixed(1)}%，成本${a.cost}，现价${a.price==null?"无":a.price}，持仓收益${a.pnl_pct==null?"—":a.pnl_pct.toFixed(1)+"%"}` +
+      (m ? `，近1月${m.chips.ret_1m||"—"}，近3月${m.chips.ret_3m||"—"}，近6月${m.chips.ret_6m||"—"}，近1年${m.chips.ret_1y||"—"}，年化${m.ann}，波动率${m.volS}，夏普${m.sharpeS}，最大回撤${m.mddS}，现价在MA60${m.ma60!=null?(m.last>=m.ma60?"上方":"下方"):"—"}，距区间高点${(m.pct_from_high*100).toFixed(1)}%`
+         : "，暂无历史行情");
+  };
+  return {
+    text: `组合总市值${fmtWan(mv)}，总成本${fmtWan(cb)}，整体收益${cb>0?((mv-cb)/cb*100).toFixed(2):0}%。数据截至${dataDate()}。\n持仓明细：\n` + assets.map(line).join("\n"),
+    hash: JSON.stringify(cfg) + "|" + dataDate()
+  };
+}
+const AI_SYS = "你是一位专业、谨慎的基金与股票投资顾问。用户会给你一组持仓数据（成本、现价、收益、技术指标）。请输出：\n" +
+  "1）组合整体评价（配置结构、集中度、整体风险，3句以内）；\n" +
+  "2）逐只标的简评：每只给出明确操作信号（加仓/持有/观望/减持/卖出）+ 一句话理由 + 一句话风险；\n" +
+  "3）组合层面2-3条具体操作建议。\n" +
+  "要求：中文、简洁务实，不编造数据中没有的信息，不使用表格；末尾注明「以上为AI分析，不构成投资建议」。";
+function renderAiText(txt, note){
+  aiText = txt;
+  $("#ai-body").innerHTML =
+    (note ? `<div class="muted small" style="margin-bottom:8px">${esc(note)}</div>` : "") + mdLite(txt) +
+    `<div style="margin-top:10px"><button class="btn btn-sm" id="ai-rerun" type="button">重新分析</button></div>`;
+  $("#ai-rerun").addEventListener("click", ()=>runAiAnalysis(true));
+}
+async function runAiAnalysis(force){
+  const box = $("#ai-body"), ac = loadAiCfg();
+  if(!ac.key){
+    box.innerHTML = '<span class="muted">请先在「API 设置」中填写 DeepSeek API Key（仅保存在本机浏览器）。</span>';
+    openAiSettings(); return;
+  }
+  if(aiBusy) return;
+  const model = ac.model || "deepseek-chat";
+  const {text: payload, hash} = buildAiPayload();
+  const cache = loadAiCache();
+  if(!force && cache && cache.text && cache.hash === hash && cache.model === model){
+    renderAiText(cache.text, "缓存于 " + cache.time + "，持仓或行情变化后可点「重新分析」更新");
+    return;
+  }
+  aiBusy = true;
+  box.innerHTML = '<span class="muted">DeepSeek 分析中（约 10-30 秒，reasoner 模型更久）…</span>';
+  try{
+    const ctrl = new AbortController();
+    const timer = setTimeout(()=>ctrl.abort(), 120000);
+    const resp = await fetch("https://api.deepseek.com/chat/completions", {
+      method:"POST", signal:ctrl.signal,
+      headers:{ "Content-Type":"application/json", "Authorization":"Bearer " + ac.key },
+      body: JSON.stringify({ model, stream:false, max_tokens:2500,
+        messages:[{role:"system", content:AI_SYS}, {role:"user", content:payload}] })
+    });
+    clearTimeout(timer);
+    if(!resp.ok){
+      const tip = resp.status===401 ? "API Key 无效，请在 API 设置中检查" :
+                  resp.status===402 ? "DeepSeek 账户余额不足" :
+                  resp.status===429 ? "请求过于频繁，稍后再试" : "HTTP " + resp.status;
+      throw new Error(tip);
+    }
+    const j = await resp.json();
+    const choice = j && j.choices && j.choices[0];
+    const txt = choice && choice.message && choice.message.content;
+    if(!txt) throw new Error("返回内容为空");
+    const time = new Date().toTimeString().slice(0,8);
+    saveAiCache({hash, model, text:txt, time});
+    renderAiText(txt, "生成于 " + time + " · " + model);
+  }catch(err){
+    const msg = err && err.name === "AbortError" ? "请求超时，请重试" : String((err && err.message) || err || "连接失败");
+    const old = loadAiCache();
+    box.innerHTML = `<span class="muted">AI 分析失败：${esc(msg)}。${old && old.text ? "以下为上次分析结果。" : "请检查网络与 API Key 后重试。"}</span>`;
+    if(old && old.text) box.innerHTML += mdLite(old.text);
+  }finally{ aiBusy = false; }
+}
+function openAiSettings(){
+  const ac = loadAiCfg();
+  $("#ai-key").value = ac.key || "";
+  $("#ai-model").value = ac.model || "deepseek-chat";
+  $("#ai-status").textContent = "";
+  aiModal.hidden = false;
+  /* 不自动 focus 输入框：手机端（尤其 iOS）键盘弹起会把 fixed 弹窗顶出可视区，
+     表现为"点了没反应"；仅桌面端聚焦 */
+  if(window.matchMedia && matchMedia("(hover:hover) and (pointer:fine)").matches) $("#ai-key").focus();
+  /* 保险：打开后滚回顶部，避免页面滚动位置把 fixed 弹窗带出可视区 */
+  if(aiModal.scrollIntoView) try{ window.scrollTo(0,0); }catch(e){}
+}
+$("#btn-ai").addEventListener("click", ()=>runAiAnalysis(false));
+$("#btn-ai-settings").addEventListener("click", openAiSettings);
+$("#ai-save").addEventListener("click", ()=>{
+  const key = $("#ai-key").value.trim();
+  if(!key){ $("#ai-status").textContent = "请填写 API Key"; return; }
+  saveAiCfg({key, model:$("#ai-model").value});
+  aiModal.hidden = true;
+  runAiAnalysis(false);
+});
+$("#ai-clear").addEventListener("click", ()=>{
+  try{ localStorage.removeItem(AI_CFG_LS); localStorage.removeItem(AI_CACHE_LS); }catch(e){}
+  $("#ai-key").value = ""; $("#ai-status").textContent = "已清除本机保存的 Key 与分析缓存";
+});
+$("#ai-cancel").addEventListener("click", ()=>{ aiModal.hidden = true; });
+$("#ai-close").addEventListener("click", ()=>{ aiModal.hidden = true; });
+aiModal.addEventListener("click", e=>{ if(e.target===aiModal) aiModal.hidden = true; });
+/* 启动时渲染上次缓存的分析（持仓未变则直接复用，不消耗额度） */
+(function(){
+  const c = loadAiCache();
+  if(!c || !c.text) return;
+  const changed = c.hash !== buildAiPayload().hash;
+  renderAiText(c.text, changed ? "上次分析结果（持仓或行情已变化，可点「重新分析」更新）"
+                               : "缓存于 " + c.time + " · " + (c.model || ""));
+})();
+
 /* ================= 建议报告导出 PNG ================= */
 if(window.CanvasRenderingContext2D && !CanvasRenderingContext2D.prototype.roundRect){
   CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r){
@@ -1362,6 +1536,19 @@ function buildReport(){
     pfLines.forEach((l,i)=>c.fillText(l, PAD+20, y+52+i*22));
   }, 34 + pfLines.length*22 + 20);
   box(null, 18);
+  // AI 分析（如已生成，截取前 46 行）
+  if(aiText){
+    const plain = aiText.replace(/\*\*([^*]+)\*\*/g,"$1").replace(/^#{1,4}\s*/gm,"").replace(/\n{3,}/g,"\n\n");
+    const aiLines = wrap("【AI 分析 · DeepSeek】\n" + plain, F.body, CW-40).slice(0, 46);
+    box(c=>{
+      const h = 18 + aiLines.length*22 + 16;
+      c.fillStyle="#141430"; c.beginPath(); c.roundRect(PAD, y, CW, h, 10); c.fill();
+      c.fillStyle="#a78bfa"; c.fillRect(PAD, y, 4, h);
+      c.fillStyle="#ddd6fe"; c.font=F.body;
+      aiLines.forEach((l,i)=>c.fillText(l, PAD+20, y+30+i*22));
+    }, 18 + aiLines.length*22 + 16);
+    box(null, 18);
+  }
   const discLines = wrap($("#adv-disclaimer").textContent, F.small, CW);
   box(c=>{ c.fillStyle="#64748b"; c.font=F.small;
     discLines.forEach((l,i)=>c.fillText(l, PAD, y+12+i*16)); }, discLines.length*16+8);
