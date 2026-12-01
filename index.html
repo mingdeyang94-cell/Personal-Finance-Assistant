@@ -772,6 +772,13 @@ function openModal(){
   $("#ocr-status").textContent = "支持理财App截图：持仓页自动填入份额与成本，自选股/行情列表自动填入代码、名称、类型（份额成本手填）";
   modal.hidden = false;
   $("#cfg-close").focus();
+  // OCR 引擎自检：文件缺失（如 ocr/ 未部署）时提前给出可操作提示
+  if(!window.Tesseract && /^https?:$/.test(location.protocol) && typeof OCR_BASE !== "undefined"){
+    fetch(OCR_BASE + "tesseract.min.js", {method:"HEAD"}).then(r=>{
+      if(!r.ok) $("#ocr-status").textContent =
+        "截图识别引擎文件缺失（HTTP " + r.status + "）：请确认 ocr/ 目录已随网站一起上传，并强制刷新清掉旧缓存";
+    }).catch(()=>{});
+  }
 }
 function closeModal(){ modal.hidden = true; $("#btn-cfg").focus(); }
 function renderCfgRows(){
@@ -976,17 +983,22 @@ $("#ocr-file").addEventListener("change", async e=>{
   const f = e.target.files[0]; e.target.value = "";
   if(!f) return;
   const status = $("#ocr-status");
+  let stage = "准备";
   try{
+    if(location.protocol === "file:") throw new Error("单文件版无法使用截图识别（浏览器禁止本地Worker），请改用网址版");
     if(!window.Tesseract){
+      stage = "加载引擎脚本";
       status.textContent = "正在加载识别引擎…";
       await loadScript(OCR_BASE + "tesseract.min.js");
     }
+    stage = "初始化识别引擎";
     status.textContent = "识别中（首次需加载中文模型，约几秒）…";
     const res = await Tesseract.recognize(f, "chi_sim", {
       workerPath: OCR_BASE + "worker.min.js",
       corePath: OCR_BASE,
       langPath: OCR_BASE + "lang",
     });
+    stage = "解析结果";
     const ocrText = res.data.text || "";
     const hits = parseOcr(ocrText);
     if(!hits.length){
@@ -1018,7 +1030,10 @@ $("#ocr-file").addEventListener("change", async e=>{
       (partN ? partN + " 只已填入代码/名称/类型（份额与成本价请手填）" : "") +
       "，核对后点「应用配置」";
   }catch(err){
-    status.textContent = "识别失败（离线或引擎加载失败），请使用手动录入";
+    const detail = String((err && (err.message || err)) || "未知错误").slice(0, 80);
+    console.error("[OCR]", stage, err);
+    status.textContent = "识别失败于「" + stage + "」：" + detail +
+      "。若是刚部署/更新，请检查 ocr/ 目录已上传并强制刷新（清站点数据）；也可直接手动录入";
   }
 });
 
