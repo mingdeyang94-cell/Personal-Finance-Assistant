@@ -1,5 +1,5 @@
 /* 啊哒哒大王理财助手 — 离线缓存（个人单用户，cache-first） */
-const CACHE = "adada-v13";
+const CACHE = "adada-v14";
 const ASSETS = [
   "./index.html",
   "./manifest.webmanifest",

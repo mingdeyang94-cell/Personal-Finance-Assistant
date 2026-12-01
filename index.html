@@ -100,6 +100,13 @@ footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border
 .ai-form label { display:block; font-size:13px; color:#8b94a7; margin:12px 0 6px; }
 .ai-form input, .ai-form select { width:100%; background:#0d1a30; border:1px solid #22304d; color:#f1f5f9; border-radius:8px; padding:10px 12px; font-size:14px; }
 .ai-note { font-size:12px; color:#5a6376; margin-top:10px; line-height:1.7; }
+/* AI 逐只信号（紫色系，与规则信号区分） */
+.ai-mini-badge { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:8px; font-size:10px; color:#fff; vertical-align:1px; }
+.dt-ai { margin-top:12px; border-left:4px solid #a78bfa; background:rgba(167,139,250,.08); border-radius:8px; padding:12px 14px; }
+.dt-ai-h { font-size:12px; color:#a78bfa; margin-bottom:8px; font-weight:600; }
+.dt-ai .badge { display:inline-block; padding:3px 10px; border-radius:11px; color:#fff; font-size:12px; font-weight:600; margin-right:8px; }
+.dt-ai-r { color:#ddd6fe; font-size:13px; line-height:1.7; }
+.dt-ai-risk { margin-top:6px; font-size:12px; color:#fbbf24; }
 .btn { font-family:inherit; font-size:13.5px; font-weight:600; color:#dbe3f0; background:#131f38;
   border:1px solid #3b5386; border-radius:8px; padding:9px 16px; cursor:pointer; transition:all .15s ease;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.06), 0 0 12px -6px rgba(34,211,238,.35); }
@@ -241,7 +248,7 @@ footer { color:#4b5568; font-size:12px; line-height:1.8; margin-top:28px; border
 
   <footer>
     <p>本页面为离线单文件看板（0 外部依赖），图表为内联 SVG 渲染；内嵌数据为 2026-11-04 收盘快照（离线时兜底），联网后自动切换为实时行情与最新K线。</p>
-    <p>红涨绿跌 · 黄色虚线为持仓成本价 · 灰线为 MA20 · 实时行情来自腾讯财经，场外基金净值来自东方财富（联网时自动刷新） · AI 分析由 DeepSeek 大模型生成（自配 Key，仅存本机） · 指标口径：年化波动率 = 日收益率标准差 × √252，夏普无风险利率取 2%。 <span style="color:#333d52">v13</span></p>
+    <p>红涨绿跌 · 黄色虚线为持仓成本价 · 灰线为 MA20 · 实时行情来自腾讯财经，场外基金净值来自东方财富（联网时自动刷新） · AI 分析由 DeepSeek 大模型生成（自配 Key，仅存本机） · 指标口径：年化波动率 = 日收益率标准差 × √252，夏普无风险利率取 2%。 <span style="color:#333d52">v14</span></p>
   </footer>
 </div>
 
@@ -599,9 +606,11 @@ function renderAlloc(assets){
 }
 
 /* ---------- 持仓明细表 ---------- */
+/* AI 逐只信号（由 DeepSeek 分析结果解析填充；须在 renderAll 首次调用前声明，防 TDZ） */
+let aiSignals = {}, aiSignalTime = "";
 function renderTable(assets){
   $("#rows").innerHTML = assets.map(a => `
-    <tr><td><span class="type-dot" style="background:${a.type_color}"></span><button class="name-btn" type="button" data-code="${esc(a.code)}">${esc(a.name)}<span class="muted"> ${esc(a.code)}</span></button>${a.known?"":(a.live?'<span class="muted small">（实时价记账）</span>':'<span class="muted small">（无行情，按成本记账）</span>')}</td>
+    <tr><td><span class="type-dot" style="background:${a.type_color}"></span><button class="name-btn" type="button" data-code="${esc(a.code)}">${esc(a.name)}<span class="muted"> ${esc(a.code)}</span></button>${a.known?"":(a.live?'<span class="muted small">（实时价记账）</span>':'<span class="muted small">（无行情，按成本记账）</span>')}${aiSignals[a.code]?`<span class="ai-mini-badge" style="background:${ACTION_STYLE[aiSignals[a.code].action]||"#64748b"}" title="AI信号（DeepSeek）">${aiSignals[a.code].action}</span>`:""}</td>
     <td class="hm">${a.type}</td><td class="num">${a.price==null?"—":a.price.toFixed(pdec(a.price))}</td>
     <td class="num">${fmtWan(a.market_value)}</td>
     <td class="num hm ${a.pnl==null?"":cls(a.pnl)}">${a.pnl==null?"—":fmtSignMoney(a.pnl)}</td>
@@ -856,6 +865,14 @@ function openDetail(code, silent){
       </div>
       <div class="advice-ops"><b>操作建议：</b>${adv.ops}</div>`;
     }
+  }
+  /* AI 信号（DeepSeek 逐只结论，与上方规则信号对照；紫色边条标识来源） */
+  const sig = aiSignals && aiSignals[a.code];
+  if(sig){
+    html += `<div class="dt-ai"><div class="dt-ai-h">AI 信号 · DeepSeek${aiSignalTime ? "（" + esc(aiSignalTime) + " 分析）" : ""}</div>` +
+      `<span class="badge" style="background:${ACTION_STYLE[sig.action]||"#64748b"}">${esc(sig.action)}</span>` +
+      `<span class="dt-ai-r">${esc(sig.reason)}</span>` +
+      (sig.risk ? `<div class="dt-ai-risk">风险：${esc(sig.risk)}</div>` : "") + `</div>`;
   }
   $("#dt-body").innerHTML = html;
   detailModal.hidden = false;
@@ -1360,8 +1377,19 @@ function buildAiPayload(){
 const AI_SYS = "你是一位专业、谨慎的基金与股票投资顾问。用户会给你一组持仓数据（成本、现价、收益、技术指标）。请输出：\n" +
   "1）组合整体评价（配置结构、集中度、整体风险，3句以内）；\n" +
   "2）逐只标的简评：每只给出明确操作信号（加仓/持有/观望/减持/卖出）+ 一句话理由 + 一句话风险；\n" +
-  "3）组合层面2-3条具体操作建议。\n" +
+  "3）组合层面2-3条具体操作建议；\n" +
+  "4）最后一节以「信号汇总」为标题，每只标的独占一行，严格按格式：代码: 信号 | 一句话理由 | 一句话风险（代码用6位数字，信号只能是 加仓/持有/观望/减持/卖出 之一）。\n" +
   "要求：中文、简洁务实，不编造数据中没有的信息，不使用表格；末尾注明「以上为AI分析，不构成投资建议」。";
+/* 从分析文本解析逐只信号（信号汇总段：代码: 信号 | 理由 | 风险），供表格与详情弹窗对照展示 */
+function parseAiSignals(txt){
+  const out = {};
+  const re = /^\s*(?:[-*•]|\d+[.、])?\s*(\d{6})\s*[:：]\s*(加仓|持有|观望|减持|卖出)\s*[|｜]\s*([^|｜\n]+?)\s*(?:[|｜]\s*(.+?))?\s*$/gm;
+  let m;
+  while((m = re.exec(String(txt||""))) !== null){
+    out[m[1]] = {action:m[2], reason:(m[3]||"").trim(), risk:(m[4]||"").trim()};
+  }
+  return out;
+}
 function renderAiText(txt, note){
   aiText = txt;
   $("#ai-body").innerHTML =
@@ -1380,7 +1408,10 @@ async function runAiAnalysis(force){
   const {text: payload, hash} = buildAiPayload();
   const cache = loadAiCache();
   if(!force && cache && cache.text && cache.hash === hash && cache.model === model){
+    aiSignals = cache.signals || parseAiSignals(cache.text);
+    aiSignalTime = cache.time || "";
     renderAiText(cache.text, "缓存于 " + cache.time + "，持仓或行情变化后可点「重新分析」更新");
+    renderAll();
     return;
   }
   aiBusy = true;
@@ -1414,8 +1445,11 @@ async function runAiAnalysis(force){
          fr ? "（finish_reason: " + fr + "）" : ""));
     }
     const time = new Date().toTimeString().slice(0,8);
-    saveAiCache({hash, model, text:txt, time});
+    aiSignals = parseAiSignals(txt);
+    aiSignalTime = time;
+    saveAiCache({hash, model, text:txt, time, signals:aiSignals});
     renderAiText(txt, "生成于 " + time + " · " + model);
+    renderAll();
   }catch(err){
     const msg = err && err.name === "AbortError" ? "请求超时，请重试" : String((err && err.message) || err || "连接失败");
     const old = loadAiCache();
@@ -1455,9 +1489,12 @@ aiModal.addEventListener("click", e=>{ if(e.target===aiModal) aiModal.hidden = t
 (function(){
   const c = loadAiCache();
   if(!c || !c.text) return;
+  aiSignals = c.signals || parseAiSignals(c.text);
+  aiSignalTime = c.time || "";
   const changed = c.hash !== buildAiPayload().hash;
   renderAiText(c.text, changed ? "上次分析结果（持仓或行情已变化，可点「重新分析」更新）"
                                : "缓存于 " + c.time + " · " + (c.model || ""));
+  renderAll();
 })();
 
 /* ================= 建议报告导出 PNG ================= */
