@@ -415,6 +415,39 @@ async function fetchKline(sym, days){
     return { dates:valid.map(r=>r[0]), closes:valid.map(r=>parseFloat(r[2])) };
   }catch(e){ return null; }
 }
+/* 场外基金净值历史（东方财富 pingzhongdata，script 注入免跨域；串行加载防止全局变量互相覆盖） */
+let navLock = Promise.resolve();
+function fetchFundNav(code){
+  if(!/^https?:$/.test(location.protocol)) return Promise.resolve(null);
+  const run = () => new Promise(res=>{
+    const s = document.createElement("script");
+    const done = v => {
+      clearTimeout(timer); s.remove();
+      ["Data_netWorthTrend","Data_ACWorthTrend","Data_grandTotal","Data_rateInSimilarType",
+       "Data_rateInSimilarPersent","Data_fluctuationScale","Data_holderStructure","Data_assetAllocation",
+       "Data_performanceEvaluation","Data_currentFundManager","Data_buySedemption","fS_name","fS_code",
+       "fund_sourceRate","fund_Rate","fund_minsg","stockCodes","zqCodes","stockCodesNew","zqCodesNew",
+       "syl_1n","syl_6y","syl_3y","syl_1y","ishb"].forEach(k=>{ try{ delete window[k]; }catch(e){ window[k]=undefined; } });
+      res(v);
+    };
+    const timer = setTimeout(()=>done(null), 9000);
+    s.onload = ()=>{
+      const tr = window.Data_netWorthTrend;
+      if(!Array.isArray(tr) || tr.length < 20) return done(null);
+      const last = tr.slice(-400).filter(p=>Number.isFinite(p.y) && p.y > 0);
+      if(last.length < 20) return done(null);
+      const fmt = ms => { const d = new Date(ms);
+        return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
+      done({dates:last.map(p=>fmt(p.x)), closes:last.map(p=>p.y)});
+    };
+    s.onerror = ()=>done(null);
+    s.src = "https://fund.eastmoney.com/pingzhongdata/" + code + ".js";
+    document.head.appendChild(s);
+  });
+  const p = navLock.then(run, run);
+  navLock = p.catch(()=>{});
+  return p;
+}
 let klineBusy = false, klinePending = false;
 async function refreshKlines(){
   if(!/^https?:$/.test(location.protocol)) return;
@@ -424,12 +457,20 @@ async function refreshKlines(){
   const seen = new Set();
   cfg.forEach(r=>{
     const c = String(r.code).trim();
-    if(/^\d{6}$/.test(c) && !seen.has(c)){ seen.add(c); jobs.push([c, mktOf(c)+c]); }
+    if(/^\d{6}$/.test(c) && !seen.has(c)){ seen.add(c); jobs.push([c, mktOf(c)+c, r.type]); }
   });
-  if(!seen.has("__bench")) jobs.push(["__bench", "sh000300"]);
-  await Promise.all(jobs.map(([code, sym]) =>
-    fetchKline(sym).then(k => { if(k){ k.saved = new Date().toISOString().slice(0,10); klineCache[code] = k; } })
-  ));
+  if(!seen.has("__bench")) jobs.push(["__bench", "sh000300", ""]);
+  await Promise.all(jobs.map(async ([code, sym, typ]) => {
+    let k;
+    if(typ === "基金" && !isExchangeFund(code)){   // 场外基金：净值历史优先（防与股票代码撞车）
+      k = await fetchFundNav(code);
+      if(!k) k = await fetchKline(sym);
+    }else{
+      k = await fetchKline(sym);
+      if(!k && typ === "基金") k = await fetchFundNav(code);
+    }
+    if(k){ k.saved = new Date().toISOString().slice(0,10); klineCache[code] = k; }
+  }));
   saveKlineCache();
   klineBusy = false;
   renderAll();
@@ -634,29 +675,55 @@ renderAll();
 
 /* ================= 实时行情（腾讯行情 · script 注入跨域 · 30秒自动刷新） ================= */
 const mktOf = c => /^[569]/.test(c) ? "sh" : "sz";
+/* 场内基金（ETF/LOF，走交易所实时行情）与场外基金（走 jj 净值通道）按代码段区分 */
+const isExchangeFund = c => /^5/.test(c) || /^1[56]/.test(c);
 /* 类型推断：名称含基金字样或代码 1/5 开头 → 基金，否则股票 */
 const inferType = (code, name) =>
-  (name && /ETF|LOF|基金|联接/.test(name)) || /^[15]/.test(code) ? "基金" : "股票";
+  (name && /ETF|LOF|FOF|QDII|基金|联接|混合|债券|纯债|指数|货币/.test(name)) || /^[15]/.test(code) ? "基金" : "股票";
 const fmtQuoteTime = t => t && t.length >= 12 ? t.slice(8,10)+":"+t.slice(10,12)+":"+t.slice(12,14) : "";
-async function fetchQuotes(symMap){
+/* 行情查询：每个代码同时查 证券通道(sh/sz) 与 基金净值通道(jj)，声明类型优先、另一通道兜底。
+   jj 通道（场外基金/ETF净值）：f[1]=名称 f[5]=最新净值 f[7]=日增长率% f[8]=净值日期 */
+async function fetchQuotes(symMap, keepAlt){
   if(!/^https?:$/.test(location.protocol)) return null;
   try{
     const ctrl = new AbortController();
     const timer = setTimeout(()=>ctrl.abort(), 8000);
-    const resp = await fetch("https://qt.gtimg.cn/q=" + Object.values(symMap).join(","), {signal:ctrl.signal});
+    const syms = [];
+    for(const code in symMap){
+      syms.push(symMap[code]);
+      syms.push(symMap[code].startsWith("jj") ? mktOf(code)+code : "jj"+code);
+    }
+    const resp = await fetch("https://qt.gtimg.cn/q=" + syms.join(","), {signal:ctrl.signal});
     clearTimeout(timer);
     if(!resp.ok) return null;
     const text = new TextDecoder("gbk").decode(await resp.arrayBuffer());
+    const grab = sym => {
+      const m = text.match(new RegExp('v_' + sym + '="([^"]*)"'));
+      if(!m) return null;
+      const f = m[1].split("~");
+      if(sym.startsWith("jj")){
+        const price = parseFloat(f[5]);
+        if(!(Number.isFinite(price) && price > 0)) return null;
+        const pct = parseFloat(f[7]);
+        return {price, name:String(f[1]||"").slice(0,20), src:"jj",
+                pct:Number.isFinite(pct) ? pct : null,
+                timeText:f[8] ? f[8].slice(5) + " 净值" : "--"};
+      }
+      const price = parseFloat(f[3]);
+      if(!(Number.isFinite(price) && price > 0)) return null;
+      const pct = parseFloat(f[32]);
+      return {price, name:String(f[1]||"").slice(0,20), src:"stk",
+              pct:Number.isFinite(pct) ? pct : null,
+              timeText:fmtQuoteTime(f[30]||"") || "--"};
+    };
     const out = {};
     for(const code in symMap){
-      const m = text.match(new RegExp('v_' + symMap[code] + '="([^"]*)"'));
-      if(!m) continue;
-      const f = m[1].split("~");
-      const price = parseFloat(f[3]);
-      if(Number.isFinite(price) && price > 0){
-        const pct = parseFloat(f[32]);
-        out[code] = {price, name:String(f[1]||"").slice(0,20), pct:Number.isFinite(pct) ? pct : null,
-                     timeText:fmtQuoteTime(f[30]||"") || "--"};
+      const altSym = symMap[code].startsWith("jj") ? mktOf(code)+code : "jj"+code;
+      const p = grab(symMap[code]), a = grab(altSym);
+      const q = p || a;
+      if(q){
+        if(keepAlt && p && a) q.alt = (q === p) ? a : p;  // 双通道都有值时保留候选，供名称消歧
+        out[code] = q;
       }
     }
     return Object.keys(out).length ? out : null;
@@ -669,7 +736,9 @@ async function refreshLive(){
   const btn = $("#live-btn"), dot = $("#live-dot");
   btn.textContent = "行情刷新中…";
   const symMap = {};
-  cfg.forEach(r=>{ const c = String(r.code).trim(); if(/^\d{6}$/.test(c)) symMap[c] = mktOf(c)+c; });
+  cfg.forEach(r=>{ const c = String(r.code).trim();
+    if(/^\d{6}$/.test(c))
+      symMap[c] = (r.type === "基金" && !isExchangeFund(c) ? "jj" : mktOf(c)) + c; });
   symMap.__bench = "sh000300";
   const q = await fetchQuotes(symMap);
   liveBusy = false;
@@ -684,6 +753,7 @@ async function refreshLive(){
   cfg.forEach(r=>{
     const qq = q[r.code];
     if(qq && qq.name && (!r.name || r.name === r.code)){ r.name = qq.name; nameFixed = true; }
+    if(qq && qq.src === "jj" && r.type !== "基金"){ r.type = "基金"; nameFixed = true; } // 场外基金自动纠正类型
   });
   if(nameFixed) saveCfg();
   dot.classList.add("on");
@@ -769,7 +839,7 @@ let editCfg = [];
 function openModal(){
   editCfg = cfg.map(x => ({...x}));
   renderCfgRows();
-  $("#ocr-status").textContent = "支持理财App截图：持仓页自动填入份额与成本，自选股/行情列表自动填入代码、名称、类型（份额成本手填）";
+  $("#ocr-status").textContent = "支持理财App截图：股票/基金持仓页自动填入份额与成本（场外基金按最新净值折算），自选股/行情列表自动填入代码、名称、类型（份额成本手填）";
   modal.hidden = false;
   $("#cfg-close").focus();
   // OCR 引擎自检：文件缺失（如 ocr/ 未部署）时提前给出可操作提示
@@ -800,14 +870,15 @@ async function fillNamesFromQuotes(){
     (!r.name || r.name === r.code));
   if(!pending.length) return;
   const symMap = {};
-  pending.forEach(r=>{ const c = String(r.code).trim(); symMap[c] = mktOf(c)+c; });
+  pending.forEach(r=>{ const c = String(r.code).trim();
+    symMap[c] = (r.type === "基金" && !isExchangeFund(c) ? "jj" : mktOf(c)) + c; });
   const q = await fetchQuotes(symMap);
   if(!q) return;
   pending.forEach(r=>{
     const qq = q[String(r.code).trim()];
     if(qq && qq.name){
       r.name = qq.name;
-      r.type = inferType(String(r.code).trim(), qq.name);
+      r.type = qq.src === "jj" ? "基金" : inferType(String(r.code).trim(), qq.name);
     }
   });
 }
@@ -817,10 +888,12 @@ async function autoFillCode(i, code){
   const row = editCfg[i];
   if(!row || String(row.code).trim() !== code) return;          // 用户又改了代码
   const base = D.assets.find(a=>a.code===code);
-  let name = base ? base.name : null;
+  let name = base ? base.name : null, src = null;
   if(!name){
-    const q = await fetchQuotes({[code]: mktOf(code)+code});
+    const sym = (row.type === "基金" && !isExchangeFund(code) ? "jj" : mktOf(code)) + code;
+    const q = await fetchQuotes({[code]: sym});
     name = q && q[code] && q[code].name;
+    src = q && q[code] && q[code].src;
   }
   if(!editCfg[i] || String(editCfg[i].code).trim() !== code) return;
   const tr = document.querySelectorAll("#cfg-rows tr")[i];
@@ -832,7 +905,7 @@ async function autoFillCode(i, code){
     row.name = name;
     if(tr) tr.querySelector('[data-f="name"]').value = name;
   }
-  row.type = base ? base.type : inferType(code, name);
+  row.type = base ? base.type : (src === "jj" ? "基金" : inferType(code, name));
   if(tr) tr.querySelector('[data-f="type"]').value = row.type;
   $("#ocr-status").textContent = "已自动补全 " + code + "（" + name + " · " + row.type + "），请填写份额与成本价";
 }
@@ -904,15 +977,114 @@ function refPrice(code, fallback){
   if(k && k.closes.length) return k.closes[k.closes.length-1];
   return fallback || null;
 }
+/* OCR 数字工具：提取区间内的正数（金额/份额候选） */
+const zoneNums = zone => (String(zone||"").match(/[-+]?\d[\d,]*\.?\d*万?/g) || [])
+  .map(fmtNumCN).filter(v => v!=null && v>0);
+/* 统一产出阈值：金额≥50份×参考价 → 完整填充（份额+成本）；否则仅代码/名称/类型（份额成本留空手填）。
+   阈值防止把行情列表里的"最新价"误当持仓金额。 */
+const MIN_SHARES = 50;
+/* 由 金额/收益/参考价 计算份额与成本（股票与基金共用）。
+   基金加两道保险：金额必须大于收益的绝对值（防把收益当金额）；成本价须在净值 0.3~3 倍之间。 */
+function finalizeOcrHit(h){
+  if(!h.code) return;
+  const px = h.px || refPrice(h.code, null);
+  h.px = px;
+  // 先剔除 OCR 粘连的多小数点数字（如 "1.4354.90"），避免碎片被当成有效金额
+  const z = String(h.zone||"").replace(/[-+]?\d[\d,]*(\.\d[\d,]*){2,}/g," ");
+  const nums = zoneNums(z);
+  const amount = nums.length ? Math.max(...nums) : null;  // 最大数视为持有金额
+  const gainM = z.match(/[-+]\d[\d,]*\.?\d*万?/g);
+  const gain = gainM ? fmtNumCN(gainM[0]) : null;
+  if(px && amount != null && amount / px >= MIN_SHARES &&
+     (!h.isFund || gain == null || amount > Math.abs(gain))){
+    const shares = +(amount / px).toFixed(2);
+    const cost = (gain != null && shares > 0) ? +(((amount - gain) / shares).toFixed(4)) : px;
+    if(shares > 0 && cost > 0 && (!h.isFund || (cost > px * 0.3 && cost < px * 3))){
+      h.shares = shares; h.cost = cost;
+    }
+  }
+}
+/* 天天基金全量名称库（约3MB，script 注入免跨域；仅截图识别到纯基金名称时才加载一次） */
+let fundDbPromise = null;
+function loadFundDb(){
+  if(window.__fundDb) return Promise.resolve(window.__fundDb);
+  if(fundDbPromise) return fundDbPromise;
+  if(!/^https?:$/.test(location.protocol)) return Promise.reject(new Error("offline"));
+  fundDbPromise = loadScript("https://fund.eastmoney.com/js/fundcode_search.js", 25000).then(()=>{
+    if(!Array.isArray(window.r) || !window.r.length) throw new Error("fund db empty");
+    window.__fundDb = window.r; window.r = null;
+    return window.__fundDb;
+  }).catch(e=>{ fundDbPromise = null; throw e; });
+  return fundDbPromise;
+}
+const normFundName = s => String(s||"")
+  .replace(/（/g,"(").replace(/）/g,")").replace(/[\s·・]/g,"")
+  .replace(/今日收益已更新|收益已更新/g,"")
+  .replace(/_+/g,"")
+  .replace(/[.,，、。…~—-]+$/,"").trim();
+const stripParens = s => s.replace(/\([^)]*\)/g,"");
+let fundBgCache = null;
+const bigramsOf = s => { const set = new Set(); for(let i=0;i<s.length-1;i++) set.add(s.slice(i,i+2)); return set; };
+const intersectN = (a,b) => { let n=0; a.forEach(x=>{ if(b.has(x)) n++; }); return n; };
+const diceStr = (a,b) => {
+  const x = bigramsOf(a), y = bigramsOf(b);
+  return (x.size && y.size) ? 2 * intersectN(x, y) / (x.size + y.size) : 0;
+};
+/* 基金名称 → 代码：精确（含去括号）→ 同份额类别内二元组相似度模糊匹配；无类别字母时阈值提高且防并列 */
+function matchFund(name){
+  const db = window.__fundDb;
+  if(!db) return null;
+  const n = normFundName(name);
+  if(n.replace(/[^一-龥A-Za-z]/g,"").length < 4) return null;
+  if(!fundBgCache){
+    fundBgCache = db.map(x=>{
+      const m = normFundName(x[2]);
+      return {code:x[0], name:x[2], norm:m, bare:stripParens(m), bg:bigramsOf(m)};
+    });
+  }
+  const np = stripParens(n);
+  const exact = fundBgCache.find(x=>x.norm===n) ||
+                (np.length >= 4 ? fundBgCache.find(x=>x.bare===np) : null);
+  if(exact) return {code:exact.code, name:exact.name};
+  const cls = /[A-Z]$/.test(n) ? n.slice(-1) : null;
+  const nb = bigramsOf(n);
+  let best = null, bs = 0, bs2 = 0;
+  for(const x of fundBgCache){
+    if(cls && !x.norm.endsWith(cls)) continue;
+    const s = 2 * intersectN(nb, x.bg) / (nb.size + x.bg.size);
+    if(s > bs){ bs2 = bs; bs = s; best = x; }
+    else if(s > bs2){ bs2 = s; }
+  }
+  const threshold = cls ? 0.72 : 0.93;
+  if(best && bs >= threshold && bs - bs2 > 0.02) return {code:best.code, name:best.name, fuzzy:true};
+  return null;
+}
 function parseOcr(text){
   const hits = [];
-  const lines = text.split(/\n+/);
-  const zoneNums = zone => (zone.match(/[-+]?\d[\d,]*\.?\d*万?/g) || [])
-    .map(fmtNumCN).filter(v => v!=null && v>0);
-  // 该行是否属于"下一只标的"（含其他独立6位代码或其他内置标的名称）→ 数字区间到此截断
+  const lines = text.split(/\n+/)
+    .map(l => l.replace(/[０-９]/g, d=>String.fromCharCode(d.charCodeAt(0)-0xFEE0))
+               .replace(/[−–—]/g,"-").replace(/今日收益已更新|收益已更新/g,"").trim())
+    .filter(Boolean);
+  /* 基金名称行（宽松初筛，最终由名称库匹配裁决）：中文开头、含基金特征词或以份额类别字母结尾 */
+  const isIndexLine = t => /^(上证指数|深证成指|深证指数|沪深300|恒生指数|恒生科技|纳斯达克|标普500|道琼斯|北证50|科创50)/
+    .test(String(t||"").replace(/\s+/g,""));
+  const isFundNameLine = l => {
+    const t = l.replace(/\s+/g,"");
+    if(!/^[一-龥(]/.test(t) || t.replace(/[^一-龥A-Za-z]/g,"").length < 4) return false;
+    if(/^(持有金额|持仓收益|今日收益|持仓占比|持有份额|资产明细|账户汇总|账户资产)/.test(t)) return false;
+    if(isIndexLine(t)) return false;
+    const hard = /ETF|LOF|FOF|QDII|混合|债券|联接|纯债|货币|基金|股票型/.test(t);
+    const hasNum = (t.match(/\d/g)||[]).length >= 2;
+    if(hasNum && !hard) return false;   // 大盘指数行等"中文+数字"行排除
+    return hard
+        || /指数|增强|消费|医药|新能源|黄金|创业板|科创|红利|精选|成长|价值|优选|稳健|增益|景秀/.test(t)
+        || /[A-Z]$/.test(t.replace(/[_.,，、。…~—-]+$/,""));
+  };
+  // 该行是否属于"下一只标的"（含其他独立6位代码/内置标的名称/基金名称）→ 数字区间到此截断
   const isNextHoldingLine = (l, selfCode) => {
-    const t = l.split(selfCode).join(" ");
+    const t = selfCode ? l.split(selfCode).join(" ") : l;
     if(D.assets.some(a => a.code !== selfCode && (t.includes(a.name) || t.includes(a.code)))) return true;
+    if(isFundNameLine(t) || isIndexLine(t)) return true;
     return (t.match(/\d{6}/g) || []).some(c => {
       if(!/^[0-6]/.test(c)) return false;
       const idx = t.indexOf(c);
@@ -927,37 +1099,28 @@ function parseOcr(text){
     for(let j = li + 1; j < Math.min(li + 3, lines.length); j++){
       if(isNextHoldingLine(lines[j], selfCode)){ end = j; break; }
     }
-    return lines.slice(li, end).join(" ").split(selfCode).join(" ") // 剔除代码本身，避免被当成数字
-      .replace(/\d{6}/g, (c, idx, str) => {                         // 剔除区间内其他独立6位代码（兼容双栏布局）
+    let z = lines.slice(li, end).join(" ");
+    if(selfCode) z = z.split(selfCode).join(" ");          // 剔除代码本身，避免被当成数字
+    return z.replace(/\d{6}/g, (c, idx, str) => {          // 剔除区间内其他独立6位代码（兼容双栏布局）
         if(!/^[0-6]/.test(c)) return c;
         const before = idx > 0 ? str[idx-1] : "";
         const after = str[idx+6] || "";
         return (/[\d,.]/.test(before) || /[\d.]/.test(after)) ? c : " ";
       })
-      .replace(/[-+]?\d[\d,]*\.?\d*\s*%/g, " ");                    // 剔除百分比，避免被当成收益金额
+      .replace(/[-+]?\d[\d,]*\.?\d*\s*%/g, " ");           // 剔除百分比，避免被当成收益金额
   };
-  /* 统一产出：金额≥50股×现价 → 完整填充（份额+成本）；否则仅代码/名称/类型（份额成本留空手填）。
-     阈值防止把行情列表里的"最新价"误当持仓金额。 */
-  const MIN_SHARES = 50;
-  const pushHit = (code, px, zone, extra) => {
-    const nums = zoneNums(zone);
-    const amount = nums.length ? Math.max(...nums) : null;  // 最大数视为持有金额
-    if(px && amount != null && amount / px >= MIN_SHARES){
-      const shares = +(amount / px).toFixed(2);
-      const gainM = zone.match(/[-+]\d[\d,]*\.?\d*万?/g);
-      const gain = gainM ? fmtNumCN(gainM[0]) : null;
-      const cost = (gain!=null && shares>0) ? +(((amount - gain) / shares).toFixed(4)) : px;
-      if(shares>0 && cost>0){ hits.push(Object.assign({code, shares, cost}, extra)); return; }
-    }
-    hits.push(Object.assign({code, shares:null, cost:null}, extra));
-  };
+  // 名称线索：剔除金额类数字（带小数/千分位）与标点后留下的名称片段；名称中的 A500/300 等编号保留
+  const stripAmounts = l => l
+    .replace(/[-+]?(\d{1,3}(,\d{3})+|\d+)\.\d+\s*%?/g," ")
+    .replace(/[-+]?\d{1,3}(,\d{3})+\s*%?/g," ");
+  const nameHintOf = l => normFundName(stripAmounts(l)) || null;
   // 第一遍：内置标的按 名称/代码 匹配
   for(const a of D.assets){
     const li = lines.findIndex(l => l.includes(a.name) || l.includes(a.code));
     if(li < 0) continue;
-    pushHit(a.code, refPrice(a.code, a.price), zoneOf(li, a.code), {name:a.name, type:a.type});
+    hits.push({code:a.code, px:refPrice(a.code, a.price), zone:zoneOf(li, a.code), name:a.name, type:a.type});
   }
-  // 第二遍：任意 6 位代码（内置之外的标的）
+  // 第二遍：任意 6 位代码（内置之外的标的；纯代码行取上一行做区间，兼容养基宝式布局）
   const matched = new Set(hits.map(h=>h.code));
   lines.forEach((l, li)=>{
     (l.match(/\d{6}/g) || []).forEach(code=>{
@@ -968,11 +1131,26 @@ function parseOcr(text){
       const after = l[idx+6] || "";
       if(/[\d,.]/.test(before) || /[\d.]/.test(after)) return;
       matched.add(code);
-      const zone = zoneOf(li, code);
-      const q = liveQuotes && liveQuotes[code];
-      pushHit(code, refPrice(code, null), zone, {
-        name:(q && q.name) || code, type: inferType(code, q && q.name), isNew:true});
+      const bare = new RegExp("^\\s*" + code + "\\s*$").test(l);
+      const prev = li > 0 ? lines[li-1] : "";
+      const prevIsData = bare && /[一-龥]/.test(prev) && (prev.match(/\d/g)||[]).length >= 3;
+      const nameHint = prevIsData ? nameHintOf(prev) : null;
+      const fundish = !!(nameHint &&
+        /ETF|LOF|FOF|QDII|混合|债券|联接|纯债|货币|指数|股票型|基金|增强|稳健|增益|精选|成长|价值|优选|红利|黄金|消费|医药|新能源|创业板|科创|景秀/.test(nameHint));
+      hits.push({code, zone: prevIsData ? prev : zoneOf(li, code),
+        px: refPrice(code, null), nameHint, isNew:true, isFund:fundish});
     });
+  });
+  // 第三遍：纯基金名称行（理财通/天天基金式持仓，只有名称没有代码；名称后跟随代码行的交由第二遍处理）
+  lines.forEach((l, li)=>{
+    if(!isFundNameLine(l)) return;
+    if(/^\s*\d{6}\s*$/.test(lines[li+1] || "")) return;                       // 下一行是代码 → 第二遍已覆盖
+    if(D.assets.some(a => l.includes(a.name) || l.includes(a.code))) return;  // 内置标的 → 第一遍已覆盖
+    if((l.match(/\d{6}/g) || []).some(c => matched.has(c))) return;           // 行内代码已匹配
+    if(l.trim().split(/\s+/).length > 3 && !/\d/.test(l)) return;             // 多词导航垃圾行
+    const nameGuess = nameHintOf(l);
+    if(!nameGuess || nameGuess.replace(/[^一-龥A-Za-z]/g,"").length < 4) return;
+    hits.push({fromName:true, nameGuess, zone:zoneOf(li, ""), isNew:true, isFund:true});
   });
   return hits;
 }
@@ -1002,13 +1180,63 @@ $("#ocr-file").addEventListener("change", async e=>{
     const ocrText = res.data.text || "";
     const hits = parseOcr(ocrText);
     if(!hits.length){
-      status.textContent = "未识别到股票代码，请上传「持仓」页或自选股截图，或手动录入";
+      status.textContent = "未识别到标的（股票/基金），请上传「持仓」页或自选股截图，或手动录入";
       return;
     }
+    /* 纯基金名称 → 代码（天天基金名称库，需联网；失败则跳过该条并提示） */
+    const nameHits = hits.filter(h=>h.fromName);
+    let nameFail = 0;
+    if(nameHits.length){
+      stage = "匹配基金名称";
+      status.textContent = "正在匹配基金名称（首次需加载基金库，约几秒）…";
+      try{ await loadFundDb(); }catch(e){ nameFail = nameHits.length; }
+      if(window.__fundDb) nameHits.forEach(h=>{
+        const m = matchFund(h.nameGuess);
+        if(m){ h.code = m.code; h.name = m.name; h.isFund = true; }
+        else nameFail++;
+      });
+    }
+    /* 新标的批量查行情（证券/基金双通道自动识别），补名称、类型与参考价 */
+    const qTodo = hits.filter(h=>h.code && !h.px && !(liveQuotes && liveQuotes[h.code]));
+    if(qTodo.length){
+      stage = "查询行情";
+      status.textContent = "正在补全名称与净值…";
+      const sm = {};
+      qTodo.forEach(h=>{ sm[h.code] = (h.isFund && !isExchangeFund(h.code) ? "jj" : mktOf(h.code)) + h.code; });
+      const q = await fetchQuotes(sm, true);
+      if(q) qTodo.forEach(h=>{
+        let qq = q[h.code];
+        if(!qq) return;
+        /* 股票/基金代码撞车时（如基金 001258 vs 股票立新能源），按名称相似度选通道 */
+        if(h.nameHint && qq.alt){
+          const nh = normFundName(h.nameHint);
+          const s1 = diceStr(nh, normFundName(qq.name));
+          const s2 = diceStr(nh, normFundName(qq.alt.name));
+          if(s2 > s1) qq = qq.alt;
+        }
+        h.px = qq.price;
+        if(!h.name) h.name = qq.name;
+        h.type = qq.src === "jj" ? "基金" : inferType(h.code, qq.name);
+        if(qq.src === "jj") h.isFund = true;
+      });
+    }
+    hits.forEach(h=>{
+      if(!h.name) h.name = h.nameHint || h.code;
+      if(!h.type) h.type = h.isFund ? "基金" : inferType(h.code, h.name);
+    });
+    /* 有金额 → 算份额与成本（基金按最新净值折算，带防误配保险） */
+    hits.forEach(finalizeOcrHit);
+    /* 去重（同一代码多条命中时保留带份额成本的） */
+    const seenCode = new Set();
+    const finalHits = [];
+    hits.filter(h=>h.code).sort((a,b)=>((b.shares!=null)-(a.shares!=null))).forEach(h=>{
+      if(seenCode.has(h.code)) return;
+      seenCode.add(h.code); finalHits.push(h);
+    });
     /* 分级回填：有金额 → 份额+成本全填；仅代码 → 填代码/名称/类型，份额成本留空手填。
        已存在的行只在有金额时覆盖份额成本，绝不清空手填数据。 */
     let fullN = 0, partN = 0;
-    hits.forEach(h=>{
+    finalHits.forEach(h=>{
       const hasNum = h.shares != null && h.cost != null;
       const row = editCfg.find(r=>r.code===h.code);
       if(row){
@@ -1028,6 +1256,7 @@ $("#ocr-file").addEventListener("change", async e=>{
       (fullN ? fullN + " 只已填入份额与成本" : "") +
       (fullN && partN ? "，" : "") +
       (partN ? partN + " 只已填入代码/名称/类型（份额与成本价请手填）" : "") +
+      (nameFail ? "，" + nameFail + " 个基金名称未能匹配（可手动补代码）" : "") +
       "，核对后点「应用配置」";
   }catch(err){
     const detail = String((err && (err.message || err)) || "未知错误").slice(0, 80);
